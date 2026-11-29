@@ -3,10 +3,16 @@
 set -eu
 
 NODE_VERSION=v24.22.3
+NODE_SHA256_x64=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+NODE_SHA256_arm64=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c
 MIN_NODE=22.15.0
 TTSYNC_VERSION=v2.6.0
+TTSYNC_SHA256_x64=e8dae88efffc8f149cef3e6885dc30ffceb966706b2e7c8b8832fa66372e3a10
+TTSYNC_SHA256_arm64=fa0a077254220f3a360349600c0cafe431aa78173d46db5bdd6ff5b24fe63537
 TTSYNC_LISTEN=127.0.0.1:18443
-REPO_TARBALL="https://codeload.github.com/lingyidaze/stsync/tar.gz/${STSYNC_REF:-main}"
+GITHUB_REPO=lingyidaze/stsync
+GH_PROXY=${STSYNC_GH_PROXY:-}
+GH_PROXIES="https://ghfast.top/ https://gh-proxy.com/ https://ghproxy.net/"
 BASE=/srv/stsync
 OPT=/opt/stsync
 PORT=8443
@@ -21,6 +27,9 @@ usage() {
   sh install.sh [参数]（在仓库目录中）
 参数：--port 端口（默认 8443）  --host IP或域名  --no-tauritavern
       --workspace 目录   直接使用服务器上某个 SillyTavern / Luker 的数据（例如 /luker）
+      --gh-proxy 前缀    直连 GitHub 失败时用这个加速代理下载，例如 https://ghfast.top/
+国内服务器连不上 GitHub 时：Node.js 自动改用 npmmirror，tt-sync 自动改用加速代理，
+STSync 代码自动改用 jsDelivr；也可以设置 https_proxy，或使用离线安装包（见 README）。
 重复运行会自动跳过已完成的步骤，可直接用来升级。卸载：sh /opt/stsync/uninstall.sh
 EOF
 }
@@ -31,6 +40,7 @@ while [ $# -gt 0 ]; do
         --host) HOST=$2; shift 2 ;;
         --no-tauritavern) TAURITAVERN=0; shift ;;
         --workspace) WORKSPACE=$2; shift 2 ;;
+        --gh-proxy) GH_PROXY=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "未知参数：$1" >&2; exit 2 ;;
     esac
@@ -45,6 +55,18 @@ ver_ge() { [ "$(printf '%s
 ' "${2#v}" "${1#v}" | sort -V | head -n1)" = "${2#v}" ]; }
 SKIPPED=
 CHANGED=0
+
+dl() { curl -fsL --connect-timeout 8 --speed-limit 8192 --speed-time 20 "$1" -o "$2"; }
+gh_dl() {
+    dl "$1" "$2" && return 0
+    for p in $GH_PROXY ${3:-}; do
+        echo "  直连 GitHub 失败，改用加速代理 $p"
+        dl "$p$1" "$2" && return 0
+    done
+    return 1
+}
+sha_ok() { echo "$1  $2" | sha256sum -c - >/dev/null 2>&1; }
+NET_HINT="网络无法访问 GitHub：可以加上 --gh-proxy https://ghfast.top/ 重试，或设置代理后用 sudo -E 运行（例如 export https_proxy=http://127.0.0.1:7890），也可以改用离线安装包"
 
 [ "$(id -u)" = 0 ] || fail "请用 root 运行：在命令最前面加上 sudo"
 command -v apt-get >/dev/null 2>&1 || fail "目前只支持 Debian / Ubuntu 系统"
@@ -90,7 +112,14 @@ else
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $MISSING >/dev/null
     } || fail "安装基础工具失败"
 fi
-[ -n "$HOST" ] || HOST=$(curl -fsS4 --max-time 10 https://api.ipify.org) || fail "无法自动获取公网 IP，请用 --host 指定"
+public_ip() {
+    for u in https://api.ipify.org https://4.ipw.cn https://ifconfig.me/ip; do
+        ip=$(curl -fsS4 --max-time 8 "$u" 2>/dev/null | tr -d ' \r\n') || continue
+        case "$ip" in ''|*[!0-9.]*) ;; *) echo "$ip"; return 0 ;; esac
+    done
+    return 1
+}
+[ -n "$HOST" ] || HOST=$(public_ip) || fail "无法自动获取公网 IP，请用 --host 指定"
 if [ ! -f "$BASE/config.json" ] && ss -Htln "sport = :$PORT" | grep -q .; then
     fail "端口 $PORT 已被占用，请用 --port 换一个"
 fi
@@ -100,8 +129,21 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 SRC=$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)
 if [ -z "$SRC" ] || [ ! -f "$SRC/engine/bin/stsync-engine.mjs" ] || [ ! -f "$SRC/server/stsync" ]; then
     step "[2/6] 下载 STSync"
-    curl -fsSL "$REPO_TARBALL" | tar -xz -C "$TMP" --strip-components=1 || fail "下载 STSync 失败"
-    SRC=$TMP
+    SRC=$TMP/src
+    mkdir -p "$SRC"
+    if gh_dl "https://github.com/$GITHUB_REPO/archive/${STSYNC_REF:-main}.tar.gz" "$TMP/src.tgz" \
+        && tar -xzf "$TMP/src.tgz" -C "$SRC" --strip-components=1; then
+        :
+    else
+        echo "  改从 jsDelivr 下载"
+        CDN="https://cdn.jsdelivr.net/gh/$GITHUB_REPO@${STSYNC_REF:-main}"
+        dl "$CDN/server/files.sha256" "$TMP/files.sha256" || fail "下载 STSync 失败。$NET_HINT"
+        while read -r _ f; do
+            mkdir -p "$SRC/$(dirname "$f")"
+            dl "$CDN/$f" "$SRC/$f" || fail "下载 $f 失败。$NET_HINT"
+        done < "$TMP/files.sha256"
+        (cd "$SRC" && sha256sum -c --quiet "$TMP/files.sha256") || fail "STSync 文件校验失败，请稍后重试"
+    fi
 else
     step "[2/6] 使用本地代码：$SRC"
 fi
@@ -119,11 +161,19 @@ elif [ -n "$SYS_NODE" ] && case "$SYS_NODE" in /root/*|/home/*|"$OPT"/*) false ;
     CHANGED=1
     skip "检测到系统 Node.js $("$SYS_NODE" --version)（$SYS_NODE）"
 else
-    echo "  下载 Node.js $NODE_VERSION"
     T="node-$NODE_VERSION-linux-$ARCH.tar.xz"
-    curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/$T" -o "$TMP/$T"
-    curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt" -o "$TMP/node.sha256"
-    (cd "$TMP" && grep " $T\$" node.sha256 | sha256sum -c - >/dev/null) || fail "Node.js 校验失败"
+    eval "SUM=\$NODE_SHA256_$ARCH"
+    if [ -f "$SRC/offline/$T" ]; then
+        echo "  使用离线包中的 Node.js $NODE_VERSION"
+        cp "$SRC/offline/$T" "$TMP/$T"
+    else
+        echo "  下载 Node.js $NODE_VERSION"
+        dl "https://nodejs.org/dist/$NODE_VERSION/$T" "$TMP/$T" && sha_ok "$SUM" "$TMP/$T" || {
+            echo "  nodejs.org 下载失败，改用 npmmirror"
+            dl "https://npmmirror.com/mirrors/node/$NODE_VERSION/$T" "$TMP/$T" || fail "下载 Node.js 失败"
+        }
+    fi
+    sha_ok "$SUM" "$TMP/$T" || fail "Node.js 校验失败"
     rm -rf "$OPT/node.new" && mkdir "$OPT/node.new"
     tar -xJf "$TMP/$T" -C "$OPT/node.new" --strip-components=1
     rm -rf "$OPT/node" && mv "$OPT/node.new" "$OPT/node"
@@ -182,9 +232,15 @@ if [ "$TAURITAVERN" = 1 ]; then
     else
         CHANGED=1
         B="tt-sync-linux-$ARCH"
-        curl -fsSL "https://github.com/Darkatse/TT-Sync/releases/download/$TTSYNC_VERSION/$B" -o "$TMP/$B"
-        curl -fsSL "https://github.com/Darkatse/TT-Sync/releases/download/$TTSYNC_VERSION/SHA256SUMS.txt" -o "$TMP/tt-sync.sha256"
-        (cd "$TMP" && grep "$B\$" tt-sync.sha256 | sha256sum -c - >/dev/null) || fail "tt-sync 校验失败"
+        eval "SUM=\$TTSYNC_SHA256_$ARCH"
+        if [ -f "$SRC/offline/$B" ]; then
+            echo "  使用离线包中的 tt-sync $TTSYNC_VERSION"
+            cp "$SRC/offline/$B" "$TMP/$B"
+        else
+            gh_dl "https://github.com/Darkatse/TT-Sync/releases/download/$TTSYNC_VERSION/$B" "$TMP/$B" "$GH_PROXIES" \
+                || fail "下载 tt-sync 失败。$NET_HINT"
+        fi
+        sha_ok "$SUM" "$TMP/$B" || fail "tt-sync 校验失败"
         install -d -m 0755 "$OPT/tt-sync"
         install -m 0755 "$TMP/$B" "$OPT/tt-sync/tt-sync"
     fi
@@ -331,15 +387,59 @@ fi
 /usr/local/sbin/stsync firewall | sed 's/^/  /'
 
 PUBLIC_PORT=$("$OPT/node/bin/node" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).listen.split(":").pop())' "$BASE/config.json")
+STSYNC_VERSION=$("$OPT/node/bin/node" -p 'require(process.argv[1]).version' "$OPT/engine/package.json")
+KEY_INFO=$(/usr/local/sbin/stsync key)
+URL=$(echo "$KEY_INFO" | sed -n 's/^服务器地址: *//p')
+KEY=$(echo "$KEY_INFO" | sed -n 's/^API Key: *//p')
+RAW="https://raw.githubusercontent.com/$GITHUB_REPO/main"
+VERSIONS="STSync v$STSYNC_VERSION · Node.js $("$OPT/node/bin/node" --version)"
+SERVICES=stsync
+if [ "$TAURITAVERN" = 1 ]; then
+    VERSIONS="$VERSIONS · tt-sync $TTSYNC_VERSION"
+    SERVICES="stsync、stsync-tauritavern"
+fi
+WHERE=$WORKSPACE
+[ "$EXTERNAL" = 1 ] && WHERE="$WORKSPACE（与该酒馆共用，以 $RUN_AS 身份运行）"
+
 echo
-echo "==================== 安装完成 ===================="
-[ "$FRESH" = 0 ] && echo "（这是升级：已保留原来的端口、地址、API Key 和数据）"
-[ -n "$SKIPPED" ] && printf '本次跳过的已完成步骤：%s
-' "$SKIPPED"
-/usr/local/sbin/stsync key
+if [ "$FRESH" = 1 ]; then
+    echo "==================== STSync 安装完成 ===================="
+else
+    echo "==================== STSync 升级完成 ===================="
+    echo "  已保留原来的端口、地址、API Key、已接入设备和云端数据"
+fi
+echo "  版本        $VERSIONS"
+echo "  服务        运行中（$SERVICES）"
+echo "  云端数据    $WHERE"
+echo "  回收站      已开启，上传时被覆盖或删除的旧文件保留 7 天"
+if [ -n "$SKIPPED" ]; then
+    echo "  本次跳过    $(printf '%s\n' "$SKIPPED" | awk 'NF { sub(/^  · /, ""); printf "%s%s", (n++ ? "、" : ""), $0 }')"
+fi
+
 echo
-echo "下一步："
-echo "  1. 如果云服务器控制台有「安全组 / 防火墙」，放行 TCP 端口 $PUBLIC_PORT"
-echo "  2. 在酒馆的扩展页打开 STSync，填入上面的服务器地址和 API Key"
-echo "  3. 所有设备都连好后，运行 stsync lock 关闭新设备接入"
-echo "以后管理服务器：运行 stsync；重新运行本脚本可升级（已完成的步骤会自动跳过）"
+echo "—— 连接信息（填到酒馆扩展页的 STSync 面板）——"
+echo "  服务器地址  $URL"
+echo "  API Key     $KEY"
+if [ -f "$BASE/pairing.locked" ]; then
+    echo "  新设备接入  已关闭（要连接新设备，先运行 stsync unlock）"
+else
+    echo "  新设备接入  已开启"
+fi
+
+echo
+if [ "$FRESH" = 1 ]; then
+    echo "—— 下一步 ——"
+    echo "  1. 在云服务器控制台的「安全组 / 防火墙」放行 TCP 端口 $PUBLIC_PORT"
+    echo "  2. 在酒馆扩展页打开 STSync，填入上面的服务器地址和 API Key"
+    echo "  3. 所有设备都连好后运行 stsync lock，关闭新设备接入"
+    echo
+elif [ ! -f "$BASE/pairing.locked" ]; then
+    echo "  提醒：新设备接入仍是开启的，设备都连好后记得运行 stsync lock"
+    echo
+fi
+
+echo "—— 常用命令 ——"
+echo "  管理面板    stsync"
+echo "  升级        curl -fsSL $RAW/install.sh | sudo sh"
+echo "  卸载        curl -fsSL $RAW/uninstall.sh | sudo sh"
+echo "  连不上 GitHub 时，把链接里的 raw.githubusercontent.com/$GITHUB_REPO/main 换成 cdn.jsdelivr.net/gh/$GITHUB_REPO@main"

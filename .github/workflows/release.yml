@@ -1,0 +1,45 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: offline-release
+  cancel-in-progress: false
+
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 检查 server/files.sha256 是否最新
+        run: sh tools/update-files.sh && git diff --exit-code server/files.sha256
+
+  offline:
+    needs: files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 打包离线安装包
+        run: sh tools/build-offline.sh "$GITHUB_REF_NAME" dist
+      - name: 更新「离线安装包」发布
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete offline --cleanup-tag --yes >/dev/null 2>&1 || true
+          gh release create offline dist/* --target "$GITHUB_SHA" --title "离线安装包（最新）" --latest=false \
+            --notes "服务器离线安装包，随 main 分支自动更新。下载与服务器 CPU 架构对应的文件（x64 / arm64，可在服务器上运行 uname -m 查看），上传到服务器后解压，进入目录运行 sudo sh install.sh。"
+      - name: 附加到版本发布
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "STSync $GITHUB_REF_NAME" --notes "服务器离线安装包见附件。"
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

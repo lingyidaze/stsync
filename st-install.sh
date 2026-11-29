@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 set -eu
 
-REPO=${STSYNC_REPO:-https://github.com/lingyidaze/stsync}
+REPO=${STSYNC_REPO:-${STSYNC_GH_PROXY:-}https://github.com/lingyidaze/stsync}
+NET_HINT="无法访问 GitHub：可以设置加速代理后重试，例如
+  curl -fsSL https://cdn.jsdelivr.net/gh/lingyidaze/stsync@main/st-install.sh | STSYNC_GH_PROXY=https://ghfast.top/ sh
+或者先设置代理（例如 export https_proxy=http://127.0.0.1:7890）"
 
 fail() { echo "✗ $*" >&2; exit 1; }
 is_termux() { case "${PREFIX:-}" in *com.termux*) true ;; *) false ;; esac; }
@@ -45,19 +48,19 @@ CHANGED=0
 
 EXT="$ST/data/default-user/extensions/stsync"
 if [ -d "$EXT/.git" ]; then
-    git -C "$EXT" fetch -q --depth 1 origin || fail "检查更新失败，请检查网络"
-    if [ "$(git -C "$EXT" rev-parse HEAD)" = "$(git -C "$EXT" rev-parse '@{u}')" ]; then
+    git -C "$EXT" fetch -q --depth 1 "$REPO" HEAD || fail "检查更新失败。$NET_HINT"
+    if [ "$(git -C "$EXT" rev-parse HEAD)" = "$(git -C "$EXT" rev-parse FETCH_HEAD)" ]; then
         echo "✓ STSync 扩展已是最新，跳过"
     else
         echo "▶ 更新 STSync 扩展"
-        git -C "$EXT" reset -q --hard '@{u}'
+        git -C "$EXT" reset -q --hard FETCH_HEAD
         CHANGED=1
     fi
 else
     echo "▶ 下载 STSync 扩展"
     rm -rf "$EXT"
     mkdir -p "$(dirname "$EXT")"
-    git clone -q --depth 1 "$REPO" "$EXT"
+    git clone -q --depth 1 "$REPO" "$EXT" || fail "下载 STSync 失败。$NET_HINT"
     CHANGED=1
 fi
 

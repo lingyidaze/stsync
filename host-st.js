@@ -20,6 +20,7 @@ const PHASES = {
 
 export const SETUP_COMMANDS = [
     { label: '手机 Termux', command: 'curl -fsSL https://raw.githubusercontent.com/lingyidaze/stsync/main/st-install.sh | sh' },
+    { label: '手机 Termux（连不上 GitHub 时）', command: 'curl -fsSL https://cdn.jsdelivr.net/gh/lingyidaze/stsync@main/st-install.sh | STSYNC_GH_PROXY=https://ghfast.top/ sh' },
     { label: '电脑（在 SillyTavern 文件夹里运行）', command: 'node data/default-user/extensions/stsync/st-plugin/install.mjs' },
 ];
 
