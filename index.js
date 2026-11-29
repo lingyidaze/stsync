@@ -596,7 +596,37 @@ function renderUsage() {
         ? `刷新失败：${usage.error}`
         : `统计于${relativeTime(d.scannedAt)}${usage.stale ? '，同步后可能已变化' : ''}`;
     body.innerHTML = `${row('总数据', d.total, true)}${row('Luker 专属', d.luker)}${row('TauriTavern 专属', d.tauritavern)}
+        ${usageBreakdown(d)}
         <div class="stsync-usage-foot"><span class="stsync-muted">${escapeHtml(note)}</span>${refreshBtn}</div>`;
+    for (const el of body.querySelectorAll('details[data-usage]')) {
+        el.open = usageOpenParts.has(el.dataset.usage);
+        el.addEventListener('toggle', () => {
+            if (el.open) usageOpenParts.add(el.dataset.usage);
+            else usageOpenParts.delete(el.dataset.usage);
+        });
+    }
+}
+
+const usageOpenParts = new Set();
+
+function usageBreakdown(d) {
+    const categories = Array.isArray(d.categories) ? d.categories.filter((c) => c.bytes > 0) : [];
+    const top = Array.isArray(d.top) ? d.top : [];
+    if (!categories.length && !top.length) return '';
+    const max = Math.max(1, ...categories.map((c) => c.bytes));
+    const bar = (bytes) => `<span class="stsync-usage-bar"><span style="width:${((bytes / max) * 100).toFixed(1)}%"></span></span>`;
+    const byCategory = categories.map((c) => `
+        <div class="stsync-usage-item">
+          <span class="stsync-usage-name">${escapeHtml(c.label)}</span>${bar(c.bytes)}<span>${formatBytes(c.bytes)}</span>
+        </div>`).join('');
+    const biggest = top.map((t) => `
+        <div class="stsync-usage-item" title="${escapeHtml(t.path)}">
+          <span class="stsync-usage-name stsync-ellipsis">${escapeHtml(t.path.split('/').pop())}<span class="stsync-muted"> · ${escapeHtml(t.label)}</span></span>
+          <span>${formatBytes(t.bytes)}</span>
+        </div>`).join('');
+    return `
+        ${byCategory ? `<details class="stsync-usage-part" data-usage="categories"><summary>按类别</summary>${byCategory}</details>` : ''}
+        ${biggest ? `<details class="stsync-usage-part" data-usage="top"><summary>占用最多</summary>${biggest}</details>` : ''}`;
 }
 
 async function loadUsage(force = false) {

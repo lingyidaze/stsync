@@ -237,6 +237,8 @@ export function createSync({ state, workspace, identity }) {
             const synced = [];
             if (direction === 'push') {
                 plan.upload = new Map();
+                plan.remote = new Map();
+                plan.raced = [];
                 for (const e of client.values()) {
                     const remote = serverMap.get(e.path);
                     if (remote?.digest !== e.digest) {
@@ -246,6 +248,7 @@ export function createSync({ state, workspace, identity }) {
                             continue;
                         }
                         plan.upload.set(e.path, e);
+                        plan.remote.set(e.path, remote?.digest ?? null);
                     }
                     synced.push(e.path);
                 }
@@ -335,6 +338,13 @@ export function createSync({ state, workspace, identity }) {
                 const meta = plan.upload.get(p);
                 if (!meta) throw new SyncError('NotFound', `文件不在上传计划内：${p}`);
                 const ids = idList(f.chunks);
+                if (plan.assembled.has(p)) continue;
+                const current = (await workspace.describe(p))?.digest ?? null;
+                if (current !== plan.remote.get(p)) {
+                    plan.raced.push({ path: p, reason: 'remote-newer' });
+                    plan.assembled.add(p);
+                    continue;
+                }
                 if (digestOf(meta.size, ids) !== meta.digest) throw invalid(`块清单与内容指纹不符：${p}`);
                 const sources = [];
                 let total = 0;
@@ -388,10 +398,12 @@ export function createSync({ state, workspace, identity }) {
                 if (pending.length) throw invalid(`还有 ${pending.length} 个文件未上传完成`);
                 for (const p of plan.delete) await workspace.deleteFile(p, boundaryOf(plan.scope, p));
                 for (const id of plan.usedStore) await workspace.store.remove(id);
+                usage = null;
             }
             plans.delete(plan.id);
             await state.touchDevice(device.id);
-            sendJson(res, 200, { ok: true, deleted: plan.direction === 'push' ? plan.delete.length : 0 });
+            const push = plan.direction === 'push';
+            sendJson(res, 200, { ok: true, deleted: push ? plan.delete.length : 0, skipped: push ? plan.raced : [] });
         },
 
         async abort(req, res, planId) {

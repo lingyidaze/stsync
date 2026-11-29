@@ -24,7 +24,7 @@ export async function createServer(state, config) {
     let bridge = null;
     if (config.tauritavern?.enabled) {
         try {
-            bridge = await createBridge(config.tauritavern, state);
+            bridge = await createBridge(config.tauritavern, state, config.workspace);
         } catch (error) {
             console.warn(`[stsync] TauriTavern 兼容未启用：${error.message}`);
         }

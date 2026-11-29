@@ -164,7 +164,7 @@ rc=0
     const fs = require("fs"); const [f, ws, runAs, external] = process.argv.slice(1);
     const text = fs.readFileSync(f, "utf8"); const c = JSON.parse(text);
     const moved = c.workspace !== ws;
-    c.workspace = ws; c.runAs = runAs; c.trash = external === "1";
+    c.workspace = ws; c.runAs = runAs; c.trash = true;
     const next = JSON.stringify(c, null, 2);
     if (next !== text) fs.writeFileSync(f, next);
     process.exitCode = moved ? 4 : next !== text ? 3 : 0;' "$BASE/config.json" "$WORKSPACE" "$RUN_AS" "$EXTERNAL" || rc=$?

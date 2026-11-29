@@ -10,7 +10,7 @@ import { errorFromResponse } from './client.mjs';
 import { DEFAULT_CATEGORY_IDS, resolveScope } from './categories.mjs';
 import { MAX_SIZE, chunkId } from './chunker.mjs';
 import {
-    LocalIndex, scanLocal, resolveLocal, readLocalChunk, publishFile, removeFileAndPrune, readLocalSettings, digestOf,
+    LocalIndex, scanLocal, resolveLocal, readLocalChunk, publishFile, removeFileAndPrune, readLocalSettings, digestOf, windowsUnsafe,
 } from './local.mjs';
 import { applyDownloadedSections, splitSettings } from './settings-sections.mjs';
 
@@ -284,15 +284,23 @@ export async function runPush(session, ctx, mode, job, { info, categories, serve
         job.phase = 'committing';
         const result = await session.json('POST', planUrl(plan.id, 'commit'), undefined, '提交上传失败');
         committed = true;
+        const raced = skippedOf(result);
+        const racedPaths = new Set(raced.map((s) => s.path));
         if (Array.isArray(plan.synced)) {
             for (const p of plan.synced) {
                 const item = local.get(p);
-                if (item) base.map.set(p, item.digest);
+                if (item && !racedPaths.has(p)) base.map.set(p, item.digest);
             }
             for (const p of plan.delete || []) base.map.delete(p);
             await base.save();
         }
-        return { files: upload.length, bytes: job.bytesTotal, sent: job.bytesSent, deleted: result.deleted ?? 0, skipped: skippedOf(plan) };
+        return {
+            files: upload.length - racedPaths.size,
+            bytes: job.bytesTotal,
+            sent: job.bytesSent,
+            deleted: result.deleted ?? 0,
+            skipped: [...skippedOf(plan), ...raced],
+        };
     } finally {
         if (!committed) await session.raw('DELETE', planUrl(plan.id)).catch(() => {});
     }
@@ -337,7 +345,7 @@ function needsSectionMerge(core, sections) {
 export async function runPull(session, ctx, mode, job, { info, categories, serverId, force = false } = {}) {
     job.phase = 'scanning';
     categories = categoriesFor(info, categories);
-    const { index, base, local, manifest } = await prepare(ctx, categories, serverId);
+    const { scope, index, base, local, manifest } = await prepare(ctx, categories, serverId);
     const trash = new LocalTrash(ctx);
     await trash.gc();
 
@@ -345,8 +353,25 @@ export async function runPull(session, ctx, mode, job, { info, categories, serve
     const plan = await session.json('POST', '/api/v1/sync/plan', {
         direction: 'pull', mode, force, categories, manifest,
     }, '创建下载计划失败');
-    const download = plan.download || [];
-    const deletes = plan.delete || [];
+    const outside = (p) => typeof p !== 'string' || !(scope.contains(p) || scope.isMergeInput(p));
+    const unsafe = new Set();
+    const download = [];
+    for (const e of plan.download || []) {
+        if (outside(e?.path)) throw new Error(`服务器返回了所选类别之外的文件，已停止：${e?.path}`);
+        if (windowsUnsafe(e.path)) unsafe.add(e.path);
+        else download.push(e);
+    }
+    const deletes = [];
+    if ((plan.delete || []).length && mode !== 'mirror') throw new Error('服务器在增量模式下要求删除本机文件，已停止');
+    for (const p of plan.delete || []) {
+        if (outside(p)) throw new Error(`服务器要求删除所选类别之外的文件，已停止：${p}`);
+        if (windowsUnsafe(p)) unsafe.add(p);
+        else deletes.push(p);
+    }
+    if (unsafe.size) {
+        const names = [...unsafe].map((p) => p.replace(/^data\/default-user\//, ''));
+        job.warnings.push(`${unsafe.size} 个云端文件的名字在 Windows 上无法保存，已跳过：${names.slice(0, 5).join('、')}${unsafe.size > 5 ? ' 等' : ''}`);
+    }
     job.filesTotal = download.length;
     job.bytesTotal = Number(plan.bytes) || 0;
     job.bytesSent = 0;
@@ -472,6 +497,7 @@ export async function runPull(session, ctx, mode, job, { info, categories, serve
         if (Array.isArray(plan.synced)) {
             const remote = new Map(download.map((e) => [e.path, e.digest]));
             for (const p of plan.synced) {
+                if (unsafe.has(p)) continue;
                 const digest = remote.get(p) ?? local.get(p)?.digest;
                 if (digest) base.map.set(p, digest);
             }

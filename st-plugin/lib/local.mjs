@@ -12,6 +12,10 @@ const GLOBAL_PREFIX = 'public/scripts/extensions/third-party/';
 
 export const digestOf = (size, ids) => crypto.createHash('sha256').update(`${size}\n${ids.join('\n')}`).digest('base64url');
 
+export function windowsUnsafe(p) {
+    return process.platform === 'win32' && p.split('/').some((s) => /[<>:"|?*]/.test(s) || /[. ]$/.test(s));
+}
+
 export function resolveLocal(ctx, p) {
     validatePath(p);
     let base;
@@ -25,9 +29,7 @@ export function resolveLocal(ctx, p) {
     } else {
         throw new Error(`不支持的路径：${p}`);
     }
-    if (process.platform === 'win32' && rest.split('/').some((s) => /[<>:"|?*]/.test(s) || /[. ]$/.test(s))) {
-        throw new Error(`文件名在 Windows 上无法保存：${p}`);
-    }
+    if (windowsUnsafe(rest)) throw new Error(`文件名在 Windows 上无法保存：${p}`);
     const full = path.resolve(base, ...rest.split('/'));
     if (!full.startsWith(base + path.sep)) throw new Error(`路径越界：${p}`);
     return { full, base };

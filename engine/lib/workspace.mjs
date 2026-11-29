@@ -8,7 +8,7 @@ import { Transform } from 'node:stream';
 
 import { SyncError, toSyncError } from './errors.mjs';
 import { chunkFile, chunkId, CHUNKER_ID } from './chunker.mjs';
-import { countsInUsage, isIgnored, usageGroup, USAGE_ROOTS } from './categories.mjs';
+import { CATEGORIES, countsInUsage, isIgnored, usageCategory, usageGroup, USAGE_ROOTS } from './categories.mjs';
 
 const STORE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TRASH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -214,6 +214,8 @@ export class Workspace {
 
     async usage() {
         const groups = { total: { bytes: 0, files: 0 }, luker: { bytes: 0, files: 0 }, tauritavern: { bytes: 0, files: 0 } };
+        const byCategory = new Map();
+        const largest = new Map();
         const walk = async (dirRel) => {
             let items;
             try {
@@ -236,9 +238,25 @@ export class Workspace {
                     groups[g].bytes += st.size;
                     groups[g].files += 1;
                 }
+                const { id, item: key } = usageCategory(p);
+                const c = byCategory.get(id) || { bytes: 0, files: 0 };
+                c.bytes += st.size;
+                c.files += 1;
+                byCategory.set(id, c);
+                const it = largest.get(key) || { category: id, bytes: 0 };
+                it.bytes += st.size;
+                largest.set(key, it);
             }
         };
         for (const r of USAGE_ROOTS) await walk(r);
+        const labels = new Map(CATEGORIES.map((c) => [c.id, c.label]));
+        groups.categories = [...byCategory]
+            .map(([id, c]) => ({ id, label: labels.get(id) || '其他', ...c }))
+            .sort((a, b) => b.bytes - a.bytes);
+        groups.top = [...largest]
+            .sort((a, b) => b[1].bytes - a[1].bytes)
+            .slice(0, 10)
+            .map(([p, it]) => ({ path: p, label: labels.get(it.category) || '其他', bytes: it.bytes }));
         return groups;
     }
 

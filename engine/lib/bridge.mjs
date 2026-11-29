@@ -5,10 +5,12 @@ import https from 'node:https';
 import tls from 'node:tls';
 
 import { SyncError, toSyncError } from './errors.mjs';
-import { sendJson, sendError } from './http-util.mjs';
+import { readBody, sendJson, sendError } from './http-util.mjs';
 import { spkiOfCertPem } from './state.mjs';
+import { planManifestKey, rewritePlanRequest } from './tt-filter.mjs';
 
 const HOP_HEADERS = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'host']);
+const PLAN_LIMIT = 256 * 1024 * 1024;
 
 class PinnedAgent extends https.Agent {
     constructor(spki) {
@@ -52,7 +54,7 @@ function run(file, args) {
     });
 }
 
-export async function createBridge(cfg, state) {
+export async function createBridge(cfg, state, workspaceRoot) {
     const upstream = new URL(cfg.upstream);
     const certPem = await fsp.readFile(`${cfg.stateDir}/tls/cert.pem`, 'utf8');
     const agent = new PinnedAgent(spkiOfCertPem(certPem));
@@ -65,10 +67,11 @@ export async function createBridge(cfg, state) {
         return token;
     }
 
-    function forward(req, res, pathAndQuery) {
+    function forward(req, res, pathAndQuery, body) {
         const headers = {};
         for (const [name, value] of Object.entries(req.headers)) if (!HOP_HEADERS.has(name)) headers[name] = value;
         headers.host = upstream.host;
+        if (body) headers['content-length'] = String(body.length);
         const outbound = https.request({
             hostname: upstream.hostname,
             port: upstream.port,
@@ -88,8 +91,27 @@ export async function createBridge(cfg, state) {
             else res.destroy(error);
         });
         outbound.setTimeout(5 * 60_000, () => outbound.destroy(new Error('上游响应超时')));
+        if (body) {
+            outbound.end(body);
+            return;
+        }
         req.on('error', (error) => outbound.destroy(error));
         req.pipe(outbound);
+    }
+
+    async function forwardPlan(req, res, key) {
+        const original = await readBody(req, PLAN_LIMIT);
+        let body = original;
+        try {
+            const { request, dropped, mirrored } = await rewritePlanRequest(JSON.parse(original.toString('utf8')), key, workspaceRoot);
+            body = Buffer.from(JSON.stringify(request));
+            if (dropped || mirrored) {
+                console.log(`[stsync] TauriTavern 同步：跳过 .git、node_modules 与 STSync 自身（本机 ${dropped} 个、云端 ${mirrored} 个文件）`);
+            }
+        } catch (error) {
+            console.warn(`[stsync] TauriTavern 同步计划未能过滤，按原样转发：${error.message}`);
+        }
+        forward(req, res, req.url, body);
     }
 
     return {
@@ -106,6 +128,11 @@ export async function createBridge(cfg, state) {
                     const token = await mintPairToken();
                     console.log('[stsync] TauriTavern 设备正在接入');
                     forward(req, res, `/v2/pair/complete?token=${encodeURIComponent(token)}`);
+                    return;
+                }
+                const key = req.method === 'POST' && !req.headers['content-encoding'] ? planManifestKey(url.pathname) : null;
+                if (key && workspaceRoot) {
+                    await forwardPlan(req, res, key);
                     return;
                 }
                 forward(req, res, req.url);

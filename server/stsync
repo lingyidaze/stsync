@@ -18,7 +18,7 @@ STSync 服务端管理面板（root 执行）
   stsync firewall         重新应用防火墙放行与连接限速规则
   stsync restart          重启服务
   stsync logs [行数]      查看日志
-  stsync trash [批次]     查看回收站（与酒馆共用数据时，被覆盖或删除的旧文件保留 7 天）
+  stsync trash [批次]     查看回收站（上传时被覆盖或删除的旧文件保留 7 天）
   stsync uninstall        卸载 STSync（删除服务、程序和全部云端数据）
 EOF
 }

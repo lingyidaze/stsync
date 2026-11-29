@@ -111,9 +111,9 @@ Linux、macOS 电脑也可以直接用上面 Termux 的那一行命令。
 | 镜像 | 使目标端与源端保持一致，删除目标端多出的文件（上传时删除云端多余文件，下载时删除本地多余文件） |
 
 - **使用建议**：拿不准时就用「**增量**」模式，它只会添加和更新文件，不会删除任何东西。只有在你明确希望让云端或另一台设备「跟当前设备完全一样、清理掉多余旧文件」时，才切换到「**镜像**」模式。
-- **冲突保护**：每台设备会记住上次同步时每个文件的状态：只有一边改过的文件正常同步；对方比本机新的文件（上传时云端较新、下载时本机较新）会跳过，不会用旧版本覆盖新版本；两边都改过的文件判为冲突并跳过。设备第一次同步（还没有记录）时，按文件修改时间较新的一方为准。跳过的文件会在结果卡片中列出（原因：云端较新 / 本机较新 / 两边都改过），并提供「以本机为准强制上传」或「以云端为准强制下载」按钮；有文件被跳过时下载完成后不会自动刷新页面，可点「刷新页面载入新数据」。镜像模式仍以操作的一方为准，不做冲突判断。
+- **冲突保护**：每台设备会记住上次同步时每个文件的状态：只有一边改过的文件正常同步；对方比本机新的文件（上传时云端较新、下载时本机较新）会跳过，不会用旧版本覆盖新版本；两边都改过的文件判为冲突并跳过。设备第一次同步（还没有记录）时，按文件修改时间较新的一方为准。两台设备几乎同时上传同一个文件时，后写入的一方会把该文件列为「云端较新」跳过，不会覆盖先到的版本。跳过的文件会在结果卡片中列出（原因：云端较新 / 本机较新 / 两边都改过），并提供「以本机为准强制上传」或「以云端为准强制下载」按钮；有文件被跳过时下载完成后不会自动刷新页面，可点「刷新页面载入新数据」。镜像模式仍以操作的一方为准，不做冲突判断。
 - **本机备份**：下载时被覆盖或删除的本机文件会先备份到 `data/_stsync/<用户>/trash`，保留 7 天，结果卡片显示备份数量；需要恢复时从该目录手动拷回。
-- **保护规则**：镜像模式只删除各类别目录中的文件。`settings.json`、`secrets.json` 等单个文件在源端缺失时不会被删除。`.git`、`node_modules` 目录以及 STSync 扩展自身（`extensions/stsync`）不参与同步，避免传输扩展的 git 仓库、损坏 git 数据或让不同设备的 STSync 互相降级；Luker 聊天旁的附属文件（`*.luker-state.*.json`，如记忆图谱）只有在对应聊天也被删除时才会被镜像模式删除，原版 SillyTavern 设备做镜像上传不会删掉它们。酒馆自动生成的备份目录 `data/default-user/backups`（聊天与设置的自动备份）默认不同步：不会上传、不会下载，镜像模式也不会删除任何一边已有的备份；STSync 自己的回收站（本机 `data/_stsync`、服务器 `/srv/stsync/state/trash`）同样不同步。TauriTavern 设备也同样排除其 `backups` 数据集。
+- **保护规则**：镜像模式只删除各类别目录中的文件。`settings.json`、`secrets.json` 等单个文件在源端缺失时不会被删除。`.git`、`node_modules` 目录以及 STSync 扩展自身（`extensions/stsync`）不参与同步，避免传输扩展的 git 仓库、损坏 git 数据或让不同设备的 STSync 互相降级；Luker 聊天旁的附属文件（`*.luker-state.*.json`，如记忆图谱）只有在对应聊天也被删除时才会被镜像模式删除，原版 SillyTavern 设备做镜像上传不会删掉它们。酒馆自动生成的备份目录 `data/default-user/backups`（聊天与设置的自动备份）默认不同步：不会上传、不会下载，镜像模式也不会删除任何一边已有的备份；STSync 自己的回收站（本机 `data/_stsync`、服务器 `/srv/stsync/state/trash`）同样不同步。TauriTavern 设备也同样排除其 `backups` 数据集。TauriTavern 内置的同步组件本身会连同 `.git`、`node_modules` 和 STSync 扩展自身一起同步，STSync 服务器在转发 TauriTavern 的同步请求时会把这些路径排除（两边都不上传、不下载、不删除），因此 TauriTavern 设备之间扩展照常同步，但扩展的 git 仓库和 STSync 自身各自保留，不会被其他设备的旧版本覆盖。此功能需要服务器升级到 v1.2.1。云端文件名在 Windows 上无法保存（含 `: ? * " < > |` 或以点、空格结尾）时，Windows 设备下载会跳过这些文件并在结果中提醒，其他文件照常下载。
 
 ### 多设备同步推荐流程
 
@@ -193,7 +193,7 @@ curl -fsSL https://raw.githubusercontent.com/lingyidaze/stsync/main/uninstall.sh
 
   把 `/luker` 换成酒馆所在目录；已安装过的服务器重新运行这条命令即可切换，之后升级不必再带 `--workspace`。
 - **脚本会做什么**：校验目录（需包含 `server.js` 和 `data/`）；STSync 与 `tt-sync` 两个服务改为以该酒馆 `data` 目录的属主身份运行（Luker 一般是 `sillytavern`），只对 `data/` 和 `public/scripts/extensions/third-party` 有写权限，酒馆的程序代码保持只读；TauriTavern 设备也同步到这份数据。原先 `/srv/stsync/workspace` 中的云端数据不会被删除或合并。
-- **回收站**：共用模式下，SillyTavern / Luker 设备上传时被覆盖或删除的旧文件会先放进回收站 `/srv/stsync/state/trash`，保留 7 天后自动清理；用 `stsync trash` 查看批次，`stsync trash <批次>` 查看文件并按提示用 `cp -a` 恢复。TauriTavern 设备的写入经由 `tt-sync`，不经过回收站。
+- **回收站**：所有安装均默认开启（老版本服务器运行安装脚本升级后自动开启）。SillyTavern / Luker 设备上传时被覆盖或删除的旧文件会先放进回收站 `/srv/stsync/state/trash`，保留 7 天后自动清理；用 `stsync trash` 查看批次，`stsync trash <批次>` 查看文件并按提示用 `cp -a` 恢复。TauriTavern 设备的写入经由 `tt-sync`，不经过回收站。
 - **注意事项**：
   - 服务器上的酒馆正在使用时，尽量不要同时从其他设备上传；
   - 其他设备上传后，刷新服务器酒馆的网页即可看到新数据；
@@ -220,7 +220,7 @@ curl -fsSL https://raw.githubusercontent.com/lingyidaze/stsync/main/uninstall.sh
 | 7 | `stsync host <IP/域名>` | 修改对外地址 |
 | 8 | `stsync restart` | 重启服务 |
 | 9 | `stsync logs [行数]` | 查看服务日志（默认最近 50 行） |
-| t | `stsync trash [批次]` | 查看回收站（共用数据模式下被覆盖或删除的旧文件保留 7 天） |
+| t | `stsync trash [批次]` | 查看回收站（SillyTavern / Luker 上传时被覆盖或删除的旧文件保留 7 天） |
 | — | `stsync firewall` | 重新应用防火墙放行与限速规则 |
 | u | `stsync uninstall` | 卸载 STSync（删除服务、程序和全部云端数据） |
 
@@ -235,7 +235,7 @@ curl -fsSL https://raw.githubusercontent.com/lingyidaze/stsync/main/uninstall.sh
 | `/opt/stsync/tt-sync` | 官方 `tt-sync` 二进制程序（`2.6.0`） |
 | `/srv/stsync/workspace` | 云端数据工作区，目录结构与 SillyTavern 安装目录一致 |
 | `/srv/stsync/state` | 服务器身份、TLS 证书、已接入设备、文件索引与块仓库 |
-| `/srv/stsync/state/trash` | 回收站（仅共用数据模式） |
+| `/srv/stsync/state/trash` | 回收站（SillyTavern / Luker 上传时被覆盖或删除的旧文件，保留 7 天） |
 | `/srv/stsync/tauritavern` | TauriTavern 兼容组件（`tt-sync`）配置与状态目录 |
 | `/srv/stsync/config.json` | 监听地址、对外地址、工作区路径与 TauriTavern 兼容配置 |
 | `/srv/stsync/apikey` | API Key 令牌文件 |

@@ -500,3 +500,45 @@
     gap: 6px;
     font-size: 0.92em;
 }
+
+.stsync .stsync-usage-part summary {
+    cursor: pointer;
+    color: var(--stsync-muted);
+    margin-top: 2px;
+}
+
+.stsync .stsync-usage-part[open] summary {
+    margin-bottom: 2px;
+}
+
+.stsync .stsync-usage-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 12px;
+    min-width: 0;
+}
+
+.stsync .stsync-usage-name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.stsync .stsync-usage-item > span:last-child {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.stsync .stsync-usage-bar {
+    flex: 0 0 30%;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--stsync-surface);
+    overflow: hidden;
+}
+
+.stsync .stsync-usage-bar > span {
+    display: block;
+    height: 100%;
+    background: var(--stsync-accent);
+}

@@ -41,6 +41,15 @@ export function countsInUsage(p) {
     return !isIgnored(p) && !under(p, USAGE_SKIP);
 }
 
+export function usageCategory(p) {
+    for (const c of CATEGORIES) {
+        if (c.files?.includes(p) || c.mergeInputs?.includes(p)) return { id: c.id, item: p };
+        const d = c.dirs?.find((dir) => p.startsWith(`${dir}/`));
+        if (d) return { id: c.id, item: `${d}/${p.slice(d.length + 1).split('/')[0]}` };
+    }
+    return { id: 'other', item: p };
+}
+
 export function usageGroup(p) {
     if (under(p, LUKER_DIRS)) return 'luker';
     if (TT_FILES.has(p) || under(p, TT_DIRS)) return 'tauritavern';
