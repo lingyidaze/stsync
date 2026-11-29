@@ -9,6 +9,7 @@ const PHASES = {
     preparing: '准备',
     scanning: '扫描本地文件',
     planning: '计算差异',
+    checking: '检查云端已有数据',
     uploading: '上传数据',
     downloading: '下载数据',
     assembling: '拼装文件',
@@ -60,15 +61,48 @@ async function call(method, path, body) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const STEPS = {
+    push: ['scanning', 'planning', 'checking', 'uploading', 'assembling', 'committing'],
+    pull: ['scanning', 'planning', 'downloading', 'assembling', 'applying'],
+};
+const POLL_GRACE_MS = 15_000;
+
 export function describeJob(job) {
     const phase = job?.phase || '';
     const progress = { phase, label: PHASES[phase] || phase, done: 0, total: 0, unit: null, current: job?.current || null };
+    const steps = STEPS[job?.direction] || [];
+    const step = steps.indexOf(phase);
+    if (step >= 0) Object.assign(progress, { step: step + 1, steps: steps.length });
     if ((phase === 'uploading' || phase === 'downloading') && job.transferTotal > 0) {
         Object.assign(progress, { done: job.transferDone, total: job.transferTotal, unit: 'bytes' });
+        if (job.bytesTotal > job.transferTotal) progress.reused = job.bytesTotal - job.transferTotal;
+    } else if (phase === 'checking' && job.checkTotal > 0) {
+        Object.assign(progress, { done: job.checkDone, total: job.checkTotal, unit: 'chunks' });
     } else if ((phase === 'assembling' || phase === 'applying') && job.filesTotal > 0) {
         Object.assign(progress, { done: job.filesDone, total: job.filesTotal, unit: 'files' });
     }
     return progress;
+}
+
+async function follow(jobId, onProgress) {
+    let failingSince = 0;
+    for (;;) {
+        await sleep(POLL_MS);
+        let job;
+        try {
+            ({ job } = await call('GET', '/job'));
+            failingSince = 0;
+        } catch (error) {
+            failingSince ||= Date.now();
+            if (Date.now() - failingSince > POLL_GRACE_MS) throw new Error(`与 SillyTavern 服务端失去联系：${error.message}`);
+            continue;
+        }
+        if (!job || job.id !== jobId) throw new Error('同步作业状态丢失');
+        onProgress?.(describeJob(job));
+        if (job.status !== 'running') {
+            return { status: job.status, message: job.message, summary: job.summary || {}, warnings: job.warnings || [] };
+        }
+    }
 }
 
 export const host = {
@@ -130,16 +164,20 @@ export const host = {
 
     async sync(direction, id, mode, onProgress, { force = false } = {}) {
         const started = await call('POST', '/sync', { direction, id, mode, force });
-        const jobId = started.job?.id;
-        for (;;) {
-            await sleep(POLL_MS);
-            const { job } = await call('GET', '/job');
-            if (!job || job.id !== jobId) throw new Error('同步作业状态丢失');
-            onProgress?.(describeJob(job));
-            if (job.status !== 'running') {
-                return { status: job.status, message: job.message, summary: job.summary || {}, warnings: job.warnings || [] };
-            }
-        }
+        return follow(started.job?.id, onProgress);
+    },
+
+    async runningJob() {
+        const { job } = await call('GET', '/job');
+        return job?.status === 'running' ? { id: job.id, direction: job.direction, startedAt: job.startedAt } : null;
+    },
+
+    async resume(jobId, onProgress) {
+        return follow(jobId, onProgress);
+    },
+
+    async usage(id) {
+        return (await call('GET', `/usage?id=${encodeURIComponent(id)}`)).usage;
     },
 
     async afterSync(direction, result) {

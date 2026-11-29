@@ -30,6 +30,23 @@ export const CATEGORY_IDS = CATEGORIES.map((c) => c.id);
 export const DEFAULT_CATEGORY_IDS = CATEGORIES.filter((c) => !c.optional).map((c) => c.id);
 const BY_ID = new Map(CATEGORIES.map((c) => [c.id, c]));
 
+export const USAGE_ROOTS = [USER, 'public/scripts/extensions/third-party', 'data/_tauritavern'];
+const USAGE_SKIP = user('thumbnails');
+const LUKER_DIRS = BY_ID.get('luker').dirs;
+const TT_DIRS = [...user('settings', 'user/lan-sync'), 'data/_tauritavern'];
+const TT_FILES = new Set(user('tauritavern-settings.json'));
+const under = (p, dirs) => dirs.some((d) => p.startsWith(`${d}/`));
+
+export function countsInUsage(p) {
+    return !isIgnored(p) && !under(p, USAGE_SKIP);
+}
+
+export function usageGroup(p) {
+    if (under(p, LUKER_DIRS)) return 'luker';
+    if (TT_FILES.has(p) || under(p, TT_DIRS)) return 'tauritavern';
+    return null;
+}
+
 const TEMP_SUFFIXES = ['.stsync.tmp', '.ttsync.tmp'];
 const IGNORED_DIRS = new Set(['.git', 'node_modules']);
 const SELF_DIRS = [`${USER}/extensions/stsync`, 'public/scripts/extensions/third-party/stsync'];

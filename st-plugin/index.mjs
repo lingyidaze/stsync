@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 
-import { createTransport, pairDevice, serverInfo, SyncSession } from './lib/client.mjs';
+import { createTransport, errorFromResponse, pairDevice, serverInfo, SyncSession } from './lib/client.mjs';
 import { UserState } from './lib/state.mjs';
 import { runPush, runPull } from './lib/jobs.mjs';
 
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const MODES = new Set(['Incremental', 'Mirror']);
 
@@ -86,6 +86,8 @@ const publicJob = (job) => job && ({
     bytesSent: job.bytesSent,
     transferDone: job.transferDone,
     transferTotal: job.transferTotal,
+    checkDone: job.checkDone,
+    checkTotal: job.checkTotal,
     current: job.current,
     message: job.message,
     summary: job.summary,
@@ -153,6 +155,21 @@ export async function init(router) {
         return { ok: true };
     }));
 
+    router.get('/usage', handler(async (request) => {
+        const ctx = userContext(request);
+        const server = await ctx.state.server(String(request.query?.id || ''));
+        if (!server) throw new Error('未找到该服务器，请重新连接');
+        const session = new SyncSession(createTransport(server.url, server.spki), await ctx.state.identity());
+        try {
+            const response = await session.raw('GET', '/api/v1/usage');
+            if (response.status === 404) throw new Error('服务器版本过旧，升级服务器后才能查看云端容量');
+            if (response.status < 200 || response.status >= 300) throw errorFromResponse(response, '查询云端容量失败');
+            return { ok: true, usage: JSON.parse(response.body.toString('utf8')) };
+        } finally {
+            session.close();
+        }
+    }));
+
     router.get('/job', handler(async (request) => ({ job: publicJob(jobs.get(userContext(request).handle)) })));
 
     router.post('/sync', handler(async (request) => {
@@ -182,6 +199,8 @@ export async function init(router) {
             bytesSent: 0,
             transferDone: 0,
             transferTotal: 0,
+            checkDone: 0,
+            checkTotal: 0,
             current: null,
             message: '',
             summary: null,

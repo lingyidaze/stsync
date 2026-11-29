@@ -8,7 +8,7 @@ import { Transform } from 'node:stream';
 
 import { SyncError, toSyncError } from './errors.mjs';
 import { chunkFile, chunkId, CHUNKER_ID } from './chunker.mjs';
-import { isIgnored } from './categories.mjs';
+import { countsInUsage, isIgnored, usageGroup, USAGE_ROOTS } from './categories.mjs';
 
 const STORE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TRASH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -210,6 +210,36 @@ export class Workspace {
         const entry = { size: st.size, mtime, digest: digestOf(st.size, chunks.map(([id]) => id)), chunks };
         this.setEntry(p, entry);
         return entry;
+    }
+
+    async usage() {
+        const groups = { total: { bytes: 0, files: 0 }, luker: { bytes: 0, files: 0 }, tauritavern: { bytes: 0, files: 0 } };
+        const walk = async (dirRel) => {
+            let items;
+            try {
+                items = await fsp.readdir(path.join(this.root, ...dirRel.split('/')), { withFileTypes: true });
+            } catch {
+                return;
+            }
+            for (const item of items) {
+                const p = `${dirRel}/${item.name}`;
+                if (item.isSymbolicLink() || !countsInUsage(p)) continue;
+                if (item.isDirectory()) {
+                    await walk(p);
+                    continue;
+                }
+                if (!item.isFile()) continue;
+                const st = await fsp.stat(path.join(this.root, ...p.split('/'))).catch(() => null);
+                if (!st) continue;
+                for (const g of ['total', usageGroup(p)]) {
+                    if (!g) continue;
+                    groups[g].bytes += st.size;
+                    groups[g].files += 1;
+                }
+            }
+        };
+        for (const r of USAGE_ROOTS) await walk(r);
+        return groups;
     }
 
     async scan(scope, { includeMergeInputs = false } = {}) {

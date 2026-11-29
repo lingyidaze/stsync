@@ -23,6 +23,7 @@ const TIME_WINDOW_MS = 2 * 60 * 1000;
 const NONCE_TTL_MS = 5 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 60 * 1000;
 const PLAN_IDLE_MS = 30 * 60 * 1000;
+const USAGE_TTL_MS = 60 * 1000;
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 
 const invalid = (message) => new SyncError('InvalidData', message);
@@ -52,6 +53,7 @@ export function createSync({ state, workspace, identity }) {
     const sessions = new Map();
     const nonces = new Map();
     const plans = new Map();
+    let usage = null;
 
     const sweep = () => {
         const now = Date.now();
@@ -141,6 +143,17 @@ export function createSync({ state, workspace, identity }) {
                 encodings: SUPPORTED_ENCODINGS,
                 categories: CATEGORIES.map((c) => ({ id: c.id, label: c.label })),
             });
+        },
+
+        async usage(req, res) {
+            await authenticate(req);
+            if (!usage || usage.at + USAGE_TTL_MS <= Date.now()) {
+                const at = Date.now();
+                const pending = workspace.usage().then((groups) => ({ ...groups, scannedAt: at }));
+                usage = { at, pending };
+                pending.catch(() => { if (usage?.pending === pending) usage = null; });
+            }
+            sendJson(res, 200, await usage.pending);
         },
 
         async pair(req, res) {
@@ -391,6 +404,7 @@ export function createSync({ state, workspace, identity }) {
     function route(method, pathname) {
         const fixed = {
             '/api/v1/info': ['GET', 'info'],
+            '/api/v1/usage': ['GET', 'usage'],
             '/api/v1/pair': ['POST', 'pair'],
             '/api/v1/session': ['POST', 'session'],
             '/api/v1/sync/plan': ['POST', 'plan'],

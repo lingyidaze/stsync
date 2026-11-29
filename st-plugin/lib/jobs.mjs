@@ -195,11 +195,13 @@ async function prepare(ctx, categories, serverId) {
     return { scope, index, base, local, manifest };
 }
 
-async function askMissing(session, planId, ids) {
+async function askMissing(session, planId, ids, job) {
     const missing = new Set();
+    if (job) Object.assign(job, { checkDone: 0, checkTotal: ids.length });
     for (const batch of batches(ids, BATCH_IDS)) {
         const result = await session.json('POST', planUrl(planId, 'missing'), { chunks: batch }, '查询缺失数据块失败');
         for (const id of result.missing || []) missing.add(id);
+        if (job) job.checkDone += batch.length;
     }
     return missing;
 }
@@ -254,9 +256,10 @@ export async function runPush(session, ctx, mode, job, { info, categories, serve
             for (const [id] of item.chunks) if (!unique.has(id)) unique.set(id, { id, ...sources.get(id) });
         }
 
-        job.phase = 'uploading';
+        job.phase = 'checking';
         const encoding = pickEncoding(info);
-        const missing = await askMissing(session, plan.id, [...unique.keys()]);
+        const missing = await askMissing(session, plan.id, [...unique.keys()], job);
+        job.phase = 'uploading';
         await uploadChunks(session, plan.id, [...missing].map((id) => unique.get(id)), encoding, job);
 
         job.phase = 'assembling';

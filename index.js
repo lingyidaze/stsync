@@ -13,6 +13,7 @@ let servers = [];
 let busy = false;
 let editing = false;
 let clockTimer = null;
+let usage = { state: 'idle', data: null, error: '', stale: false };
 const $root = () => document.getElementById('stsync-settings');
 const $ = (sel) => $root()?.querySelector(sel);
 
@@ -27,6 +28,8 @@ function loadSettings() {
         serverUrl: typeof current.serverUrl === 'string' ? current.serverUrl : '',
         serverDeviceId: typeof current.serverDeviceId === 'string' ? current.serverDeviceId : '',
         mode: current.mode === api.MODES.MIRROR ? api.MODES.MIRROR : api.MODES.INCREMENTAL,
+        hideUrl: current.hideUrl === true,
+        usageOpen: current.usageOpen === true,
     };
     if (store) store[MODULE_ID] = settings;
 }
@@ -77,6 +80,31 @@ function formatDuration(ms) {
     if (s < 3600) return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
     return `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分`;
 }
+
+function maskHost(hostname) {
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
+        const parts = hostname.split('.');
+        return `${parts[0]}.*.*.${parts[3]}`;
+    }
+    if (hostname.startsWith('[')) {
+        const parts = hostname.slice(1, -1).split(':').filter(Boolean);
+        return `[${parts[0] || ''}:…:${parts[parts.length - 1] || ''}]`;
+    }
+    const labels = hostname.split('.');
+    if (labels.length < 2) return `${hostname.slice(0, 2)}***`;
+    return `${labels[0].slice(0, 2)}***.${labels[labels.length - 1]}`;
+}
+
+function maskUrl(url) {
+    try {
+        const u = new URL(url);
+        return `${u.protocol}//${maskHost(u.hostname)}${u.port ? `:${u.port}` : ''}`;
+    } catch {
+        return '***';
+    }
+}
+
+const shownUrl = (url) => (settings.hideUrl ? maskUrl(url) : url);
 
 function relativeTime(ms) {
     if (!ms) return '从未同步';
@@ -130,7 +158,10 @@ function settingsHtml() {
           <span class="stsync-dot"></span>
           <div class="stsync-grow">
             <div class="stsync-server-name" data-role="server-name"></div>
-            <div class="stsync-muted stsync-ellipsis" data-role="server-url"></div>
+            <div class="stsync-url-row">
+              <span class="stsync-muted stsync-ellipsis" data-role="server-url"></span>
+              <span class="stsync-icon-btn" data-action="toggle-url" role="button" tabindex="0"></span>
+            </div>
           </div>
         </div>
         <div class="stsync-server-foot">
@@ -140,6 +171,14 @@ function settingsHtml() {
             <div class="menu_button menu_button_icon" data-action="disconnect" title="断开与这台服务器的连接"><i class="fa-solid fa-link-slash"></i><span>断开</span></div>
           </div>
         </div>
+        <details class="stsync-usage" data-role="usage">
+          <summary>
+            <i class="fa-solid fa-database"></i>
+            <span>云端数据</span>
+            <span class="stsync-muted" data-role="usage-summary"></span>
+          </summary>
+          <div class="stsync-usage-body" data-role="usage-body"></div>
+        </details>
       </div>
 
       <div class="stsync-card" data-role="form" hidden>
@@ -229,6 +268,21 @@ function mountUI() {
         if (event.key === 'Enter') doSave();
     });
     $root().addEventListener('click', onClick);
+    $('[data-action="toggle-url"]').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            toggleUrl();
+        }
+    });
+    const usageBox = $('[data-role="usage"]');
+    usageBox.open = settings.usageOpen;
+    usageBox.addEventListener('toggle', () => {
+        if (settings.usageOpen !== usageBox.open) {
+            settings.usageOpen = usageBox.open;
+            saveSettings();
+        }
+        if (usageBox.open) loadUsage();
+    });
     clockTimer = setInterval(renderLastSync, 60_000);
 }
 
@@ -287,8 +341,14 @@ function render() {
 
     if (server) {
         $('[data-role="server-name"]').textContent = server.name || 'STSync 服务器';
-        $('[data-role="server-url"]').textContent = server.url;
+        const url = $('[data-role="server-url"]');
+        url.textContent = shownUrl(server.url);
+        url.title = settings.hideUrl ? '' : server.url;
+        const eye = $('[data-action="toggle-url"]');
+        eye.innerHTML = `<i class="fa-solid ${settings.hideUrl ? 'fa-eye-slash' : 'fa-eye'}"></i>`;
+        eye.title = settings.hideUrl ? '显示完整地址' : '隐藏部分地址';
         renderLastSync();
+        renderUsage();
     }
 
     const mirror = settings.mode === api.MODES.MIRROR;
@@ -307,7 +367,7 @@ function render() {
 
     for (const el of $root().querySelectorAll('[data-action]')) {
         const action = el.dataset.action;
-        let disabled = busy && action !== 'copy';
+        let disabled = busy && action !== 'copy' && action !== 'toggle-url';
         if (action === 'upload' || action === 'download') disabled ||= !server || !hostReady;
         if (action === 'save') disabled ||= !hostReady;
         el.classList.toggle('disabled', disabled);
@@ -366,49 +426,72 @@ function hideResult() {
     $('[data-role="result"]').hidden = true;
 }
 
-function createProgressView(verb) {
+const SPEED_WINDOW_MS = 5000;
+const ETA_AFTER_MS = 3000;
+
+function createProgressView(verb, startedAt, isPush) {
     const box = $('[data-role="progress"]');
     const fill = $('[data-role="progress-fill"]');
-    let last = null;
-    let speed = 0;
+    let samples = [];
+    let phaseStart = 0;
+    let phase = null;
+    let lastProgress = { label: `正在${verb}…`, done: 0, total: 0 };
     box.hidden = false;
     hideResult();
 
+    const speedOf = (now, done) => {
+        samples.push({ t: now, done });
+        while (samples.length > 2 && now - samples[1].t >= SPEED_WINDOW_MS) samples.shift();
+        const first = samples[0];
+        const dt = (now - first.t) / 1000;
+        return dt >= 1 ? Math.max(0, (done - first.done) / dt) : 0;
+    };
+
     const update = (p) => {
+        lastProgress = p;
+        const now = performance.now();
+        if (p.phase !== phase) {
+            phase = p.phase;
+            phaseStart = now;
+            samples = [];
+        }
         const known = p.total > 0;
         const ratio = known ? Math.min(1, p.done / p.total) : 0;
-        $('[data-role="progress-label"]').textContent = p.label || `正在${verb}…`;
+        const step = p.step && p.steps ? `第 ${p.step}/${p.steps} 步 · ` : '';
+        $('[data-role="progress-label"]').textContent = `${step}${p.label || `正在${verb}…`}`;
         $('[data-role="progress-percent"]').textContent = known ? `${Math.floor(ratio * 100)}%` : '';
         box.classList.toggle('indeterminate', !known);
         fill.style.width = known ? `${(ratio * 100).toFixed(1)}%` : '';
 
-        let detail = '';
+        const parts = [];
         if (p.unit === 'bytes') {
-            const now = performance.now();
-            if (last && last.phase === p.phase && now > last.t) {
-                const instant = Math.max(0, (p.done - last.done) / ((now - last.t) / 1000));
-                speed = speed ? speed * 0.7 + instant * 0.3 : instant;
-            } else {
-                speed = 0;
-            }
-            last = { phase: p.phase, t: now, done: p.done };
-            detail = `${formatBytes(p.done)} / ${formatBytes(p.total)}`;
+            parts.push(`${formatBytes(p.done)} / ${formatBytes(p.total)}`);
+            const speed = speedOf(now, p.done);
             if (speed > 0) {
-                detail += ` · ${formatBytes(speed)}/s`;
-                detail += ` · 剩余约 ${formatDuration(((p.total - p.done) / speed) * 1000)}`;
+                parts.push(`${formatBytes(speed)}/s`);
+                if (now - phaseStart >= ETA_AFTER_MS && p.done < p.total) {
+                    parts.push(`剩余约 ${formatDuration(((p.total - p.done) / speed) * 1000)}`);
+                }
             }
         } else if (p.unit === 'files') {
-            last = null;
-            detail = `${p.done} / ${p.total} 个文件`;
+            parts.push(`${p.done} / ${p.total} 个文件`);
+        } else if (p.unit === 'chunks') {
+            parts.push(`${p.done} / ${p.total} 个数据块`);
         }
-        $('[data-role="progress-detail"]').textContent = detail;
-        $('[data-role="progress-current"]').textContent = p.current || '';
+        parts.push(`已用时 ${formatDuration(Date.now() - startedAt)}`);
+        $('[data-role="progress-detail"]').textContent = parts.join(' · ');
+        const reused = p.unit === 'bytes' && p.reused > 0
+            ? `只需传输变化部分，其余 ${formatBytes(p.reused)} ${isPush ? '云端' : '本机'}已有`
+            : '';
+        $('[data-role="progress-current"]').textContent = p.current || reused;
     };
 
-    update({ label: `正在${verb}…`, done: 0, total: 0 });
+    update(lastProgress);
+    const ticker = setInterval(() => update(lastProgress), 1000);
     return {
         update,
         close() {
+            clearInterval(ticker);
             box.hidden = true;
         },
     };
@@ -469,7 +552,70 @@ async function onClick(event) {
         case 'force-push': return doSync(true, true);
         case 'force-pull': return doSync(false, true);
         case 'reload': return window.location.reload();
+        case 'toggle-url': return toggleUrl();
+        case 'usage-refresh': return loadUsage(true);
     }
+}
+
+function toggleUrl() {
+    settings.hideUrl = !settings.hideUrl;
+    saveSettings();
+    render();
+}
+
+function renderUsage() {
+    const box = $('[data-role="usage"]');
+    if (!box) return;
+    const summary = $('[data-role="usage-summary"]');
+    const body = $('[data-role="usage-body"]');
+    if (usage.state === 'unsupported') {
+        summary.textContent = '· 不可用';
+        body.innerHTML = `<div class="stsync-muted">${escapeHtml(usage.error)}</div>`;
+        return;
+    }
+    const loading = usage.state === 'loading';
+    const refreshBtn = `<span class="stsync-icon-btn${loading || busy ? ' disabled' : ''}" data-action="usage-refresh" role="button" title="重新统计"><i class="fa-solid fa-rotate${loading ? ' fa-spin' : ''}"></i></span>`;
+    if (!usage.data) {
+        if (loading) {
+            summary.textContent = '· 统计中…';
+            body.innerHTML = '<div class="stsync-muted">正在统计云端数据…</div>';
+        } else if (usage.state === 'error') {
+            summary.textContent = '· 查询失败';
+            body.innerHTML = `<div class="stsync-usage-foot"><span class="stsync-muted">${escapeHtml(usage.error)}</span>${refreshBtn}</div>`;
+        } else {
+            summary.textContent = '· 展开查看';
+            body.innerHTML = '';
+        }
+        return;
+    }
+    const d = usage.data;
+    const row = (label, g, files = false) => `
+        <div class="stsync-usage-row"><span>${label}</span><span>${formatBytes(g?.bytes)}${files ? `<span class="stsync-muted"> · ${g?.files ?? 0} 个文件</span>` : ''}</span></div>`;
+    summary.textContent = `· ${formatBytes(d.total?.bytes)}`;
+    const note = usage.state === 'error'
+        ? `刷新失败：${usage.error}`
+        : `统计于${relativeTime(d.scannedAt)}${usage.stale ? '，同步后可能已变化' : ''}`;
+    body.innerHTML = `${row('总数据', d.total, true)}${row('Luker 专属', d.luker)}${row('TauriTavern 专属', d.tauritavern)}
+        <div class="stsync-usage-foot"><span class="stsync-muted">${escapeHtml(note)}</span>${refreshBtn}</div>`;
+}
+
+async function loadUsage(force = false) {
+    const server = currentServer();
+    if (!server || usage.state === 'loading') return;
+    if (typeof host.usage !== 'function') {
+        usage = { state: 'unsupported', data: null, error: 'TauriTavern 内置同步组件不提供容量查询，请在 SillyTavern 或 Luker 端查看。', stale: false };
+        return renderUsage();
+    }
+    if (!force && usage.state === 'ok' && !usage.stale && usage.serverId === server.id) return;
+    const keep = usage.serverId === server.id ? usage.data : null;
+    usage = { state: 'loading', data: keep, error: '', stale: false, serverId: server.id };
+    renderUsage();
+    try {
+        usage = { state: 'ok', data: await host.usage(server.id), error: '', stale: false, serverId: server.id };
+    } catch (error) {
+        usage = { state: 'error', data: keep, error: errorText(error), stale: false, serverId: server.id };
+    }
+    renderUsage();
 }
 
 async function doCopy(index) {
@@ -517,7 +663,7 @@ async function doRecheck() {
 async function doDisconnect() {
     const server = currentServer();
     if (!server) return;
-    const ok = await confirmDialog('断开服务器', `断开与 ${server.url} 的连接？\n云端数据不会被删除，之后可以用 API Key 重新连接。`);
+    const ok = await confirmDialog('断开服务器', `断开与 ${shownUrl(server.url)} 的连接？\n云端数据不会被删除，之后可以用 API Key 重新连接。`);
     if (!ok) return;
     await withBusy(async () => {
         try {
@@ -554,14 +700,18 @@ async function doSync(isPush, force = false) {
         if (!ok) return;
     }
 
+    const direction = isPush ? 'push' : 'pull';
+    await runSyncJob(isPush, Date.now(), (onProgress) => host.sync(direction, server.id, settings.mode, onProgress, { force }));
+}
+
+async function runSyncJob(isPush, started, start) {
     const verb = isPush ? '上传' : '下载';
     const direction = isPush ? 'push' : 'pull';
-    const started = Date.now();
     await withBusy(async () => {
-        const view = createProgressView(verb);
+        const view = createProgressView(verb, started, isPush);
         let result = null;
         try {
-            result = await host.sync(direction, server.id, settings.mode, (p) => view.update(p), { force });
+            result = await start((p) => view.update(p));
             view.close();
             if (result.status === 'failed') {
                 showResult('danger', `${verb}失败：${result.message || '未知错误'}`);
@@ -594,7 +744,16 @@ async function doSync(isPush, force = false) {
             await host.afterSync(direction, result);
         }
     });
+    if (usage.data) usage.stale = true;
     await refresh();
+    if ($('[data-role="usage"]')?.open) loadUsage();
+}
+
+async function resumeRunningJob() {
+    if (!hostReady || busy || typeof host.runningJob !== 'function') return;
+    const job = await host.runningJob().catch(() => null);
+    if (!job) return;
+    await runSyncJob(job.direction === 'push', job.startedAt || Date.now(), (onProgress) => host.resume(job.id, onProgress));
 }
 
 async function boot() {
@@ -617,6 +776,8 @@ async function boot() {
         return;
     }
     await refresh();
+    if ($('[data-role="usage"]')?.open) loadUsage();
+    await resumeRunningJob();
 }
 
 export async function activate() {

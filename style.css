@@ -406,3 +406,97 @@
 .stsync .stsync-command-row .menu_button {
     flex: 0 0 auto;
 }
+
+.stsync .stsync-url-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.stsync .stsync-url-row .stsync-ellipsis {
+    min-width: 0;
+}
+
+.stsync .stsync-icon-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    color: var(--stsync-muted);
+    cursor: pointer;
+    font-size: 0.85em;
+}
+
+.stsync .stsync-icon-btn:hover,
+.stsync .stsync-icon-btn:focus-visible {
+    color: inherit;
+    background: var(--stsync-surface);
+    outline: none;
+}
+
+.stsync .stsync-icon-btn.disabled {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+.stsync .stsync-usage {
+    border-top: 1px dashed var(--stsync-border);
+    padding-top: 6px;
+    font-size: 0.88em;
+}
+
+.stsync .stsync-usage summary {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    list-style: none;
+    user-select: none;
+}
+
+.stsync .stsync-usage summary::-webkit-details-marker {
+    display: none;
+}
+
+.stsync .stsync-usage summary::after {
+    content: '\f078';
+    font-family: 'Font Awesome 6 Free';
+    font-weight: 900;
+    font-size: 0.75em;
+    margin-left: auto;
+    color: var(--stsync-muted);
+    transition: transform 0.15s;
+}
+
+.stsync .stsync-usage[open] summary::after {
+    transform: rotate(180deg);
+}
+
+.stsync .stsync-usage summary i {
+    color: var(--stsync-muted);
+}
+
+.stsync .stsync-usage-body {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 0 0 20px;
+}
+
+.stsync .stsync-usage-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.stsync .stsync-usage-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.92em;
+}
