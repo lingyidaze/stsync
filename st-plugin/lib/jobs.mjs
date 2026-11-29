@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
 
 import { errorFromResponse } from './client.mjs';
-import { DEFAULT_CATEGORY_IDS, resolveScope } from './categories.mjs';
+import { DEFAULT_CATEGORY_IDS, isIgnored, resolveScope } from './categories.mjs';
 import { MAX_SIZE, chunkId } from './chunker.mjs';
 import {
     LocalIndex, scanLocal, resolveLocal, readLocalChunk, publishFile, removeFileAndPrune, readLocalSettings, digestOf, windowsUnsafe,
@@ -295,7 +295,7 @@ export async function runPush(session, ctx, mode, job, { info, categories, serve
             await base.save();
         }
         return {
-            files: upload.length - racedPaths.size,
+            files: upload.filter((e) => !racedPaths.has(e.path)).length,
             bytes: job.bytesTotal,
             sent: job.bytesSent,
             deleted: result.deleted ?? 0,
@@ -357,6 +357,7 @@ export async function runPull(session, ctx, mode, job, { info, categories, serve
     const unsafe = new Set();
     const download = [];
     for (const e of plan.download || []) {
+        if (typeof e?.path === 'string' && isIgnored(e.path)) continue;
         if (outside(e?.path)) throw new Error(`服务器返回了所选类别之外的文件，已停止：${e?.path}`);
         if (windowsUnsafe(e.path)) unsafe.add(e.path);
         else download.push(e);
@@ -364,6 +365,7 @@ export async function runPull(session, ctx, mode, job, { info, categories, serve
     const deletes = [];
     if ((plan.delete || []).length && mode !== 'mirror') throw new Error('服务器在增量模式下要求删除本机文件，已停止');
     for (const p of plan.delete || []) {
+        if (typeof p === 'string' && isIgnored(p)) continue;
         if (outside(p)) throw new Error(`服务器要求删除所选类别之外的文件，已停止：${p}`);
         if (windowsUnsafe(p)) unsafe.add(p);
         else deletes.push(p);

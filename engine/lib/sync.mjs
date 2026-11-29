@@ -54,6 +54,7 @@ export function createSync({ state, workspace, identity }) {
     const nonces = new Map();
     const plans = new Map();
     let usage = null;
+    let usageGeneration = 0;
 
     const sweep = () => {
         const now = Date.now();
@@ -147,10 +148,10 @@ export function createSync({ state, workspace, identity }) {
 
         async usage(req, res) {
             await authenticate(req);
-            if (!usage || usage.at + USAGE_TTL_MS <= Date.now()) {
+            if (!usage || usage.generation !== usageGeneration || usage.at + USAGE_TTL_MS <= Date.now()) {
                 const at = Date.now();
                 const pending = workspace.usage().then((groups) => ({ ...groups, scannedAt: at }));
-                usage = { at, pending };
+                usage = { at, pending, generation: usageGeneration };
                 pending.catch(() => { if (usage?.pending === pending) usage = null; });
             }
             sendJson(res, 200, await usage.pending);
@@ -255,6 +256,7 @@ export function createSync({ state, workspace, identity }) {
                 plan.delete = mode === 'mirror'
                     ? server.filter((e) => !client.has(e.path) && deletable(scope, e.path) && !keepsSidecar(e.path, (q) => client.has(q))).map((e) => e.path)
                     : [];
+                plan.deleteDigests = new Map(plan.delete.map((p) => [p, serverMap.get(p).digest]));
                 plan.assembled = new Set();
                 plan.usedStore = new Set();
                 plans.set(plan.id, plan);
@@ -393,17 +395,28 @@ export function createSync({ state, workspace, identity }) {
 
         async commit(req, res, planId) {
             const { plan, device } = await planFor(req, planId);
+            let deleted = 0;
             if (plan.direction === 'push') {
                 const pending = [...plan.upload.keys()].filter((p) => !plan.assembled.has(p));
                 if (pending.length) throw invalid(`还有 ${pending.length} 个文件未上传完成`);
-                for (const p of plan.delete) await workspace.deleteFile(p, boundaryOf(plan.scope, p));
+                for (const p of plan.delete) {
+                    const current = (await workspace.describe(p))?.digest ?? null;
+                    if (current === null) continue;
+                    if (current !== plan.deleteDigests.get(p)) {
+                        plan.raced.push({ path: p, reason: 'remote-newer' });
+                        continue;
+                    }
+                    await workspace.deleteFile(p, boundaryOf(plan.scope, p));
+                    deleted += 1;
+                }
                 for (const id of plan.usedStore) await workspace.store.remove(id);
                 usage = null;
+                usageGeneration += 1;
             }
             plans.delete(plan.id);
             await state.touchDevice(device.id);
             const push = plan.direction === 'push';
-            sendJson(res, 200, { ok: true, deleted: push ? plan.delete.length : 0, skipped: push ? plan.raced : [] });
+            sendJson(res, 200, { ok: true, deleted, skipped: push ? plan.raced : [] });
         },
 
         async abort(req, res, planId) {

@@ -568,6 +568,10 @@ function renderUsage() {
     if (!box) return;
     const summary = $('[data-role="usage-summary"]');
     const body = $('[data-role="usage-body"]');
+    if (usage.serverId && usage.serverId !== currentServer()?.id) {
+        usage = { state: 'idle', data: null, error: '', stale: false };
+        if (box.open) loadUsage();
+    }
     if (usage.state === 'unsupported') {
         summary.textContent = '· 不可用';
         body.innerHTML = `<div class="stsync-muted">${escapeHtml(usage.error)}</div>`;

@@ -7,7 +7,7 @@ import { createTransport, errorFromResponse, pairDevice, serverInfo, SyncSession
 import { UserState } from './lib/state.mjs';
 import { runPush, runPull } from './lib/jobs.mjs';
 
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const MODES = new Set(['Incremental', 'Mirror']);
 
@@ -72,6 +72,34 @@ function parseApiKey(raw) {
 }
 
 const publicServer = (s) => ({ id: s.id, name: s.name, url: s.url, lastSync: s.lastSync ?? null });
+
+const USAGE_SESSION_IDLE_MS = 5 * 60_000;
+const usageSessions = new Map();
+
+function dropUsageSession(key) {
+    const entry = usageSessions.get(key);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    entry.session.close();
+    usageSessions.delete(key);
+}
+
+async function usageSession(ctx, server) {
+    const key = `${ctx.handle}|${server.id}`;
+    let entry = usageSessions.get(key);
+    if (entry && (entry.url !== server.url || entry.spki !== server.spki)) {
+        dropUsageSession(key);
+        entry = null;
+    }
+    if (!entry) {
+        entry = { session: new SyncSession(createTransport(server.url, server.spki), await ctx.state.identity()), url: server.url, spki: server.spki };
+        usageSessions.set(key, entry);
+    }
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => dropUsageSession(key), USAGE_SESSION_IDLE_MS);
+    entry.timer.unref?.();
+    return { key, session: entry.session };
+}
 
 const publicJob = (job) => job && ({
     id: job.id,
@@ -151,7 +179,9 @@ export async function init(router) {
 
     router.post('/unpair', handler(async (request) => {
         const ctx = userContext(request);
-        await ctx.state.removeServer(String(request.body?.id || ''));
+        const id = String(request.body?.id || '');
+        await ctx.state.removeServer(id);
+        dropUsageSession(`${ctx.handle}|${id}`);
         return { ok: true };
     }));
 
@@ -159,14 +189,15 @@ export async function init(router) {
         const ctx = userContext(request);
         const server = await ctx.state.server(String(request.query?.id || ''));
         if (!server) throw new Error('未找到该服务器，请重新连接');
-        const session = new SyncSession(createTransport(server.url, server.spki), await ctx.state.identity());
+        const { key, session } = await usageSession(ctx, server);
         try {
             const response = await session.raw('GET', '/api/v1/usage');
             if (response.status === 404) throw new Error('服务器版本过旧，升级服务器后才能查看云端容量');
             if (response.status < 200 || response.status >= 300) throw errorFromResponse(response, '查询云端容量失败');
             return { ok: true, usage: JSON.parse(response.body.toString('utf8')) };
-        } finally {
-            session.close();
+        } catch (error) {
+            dropUsageSession(key);
+            throw error;
         }
     }));
 
@@ -244,6 +275,7 @@ export async function init(router) {
 
 export async function exit() {
     jobs.clear();
+    for (const key of [...usageSessions.keys()]) dropUsageSession(key);
 }
 
 export default { info, init, exit };
