@@ -23,7 +23,9 @@ STSync 服务端管理面板（root 执行）
 EOF
 }
 
-BASE=/srv/stsync
+BASE=${STSYNC_BASE:-/srv/stsync}
+CONTAINER=${STSYNC_CONTAINER:-0}
+RUN_DIR=/run/stsync
 CONFIG=$BASE/config.json
 KEYFILE=$BASE/apikey
 LOCKFILE=$BASE/pairing.locked
@@ -35,7 +37,15 @@ RATE_LIMIT=30/minute
 RATE_BURST=60
 
 [ "$(id -u)" = 0 ] || { echo "需要 root 权限" >&2; exit 1; }
-if [ "${1:-}" = uninstall ]; then shift; exec sh /opt/stsync/uninstall.sh "$@"; fi
+in_container() { [ "$CONTAINER" = 1 ]; }
+container_uninstall() {
+    echo "这是 Docker 部署：在宿主机上运行 docker rm -f <容器名> 删除容器。"
+    echo "云端数据、证书和 API Key 保存在挂载的数据目录里，不再需要时手动删除该目录。"
+}
+if [ "${1:-}" = uninstall ]; then
+    in_container && { container_uninstall; exit 0; }
+    shift; exec sh /opt/stsync/uninstall.sh "$@"
+fi
 [ -f "$CONFIG" ] || { echo "未找到 $CONFIG，请先运行 install.sh" >&2; exit 1; }
 
 config_value() { sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" "$CONFIG" | head -n1; }
@@ -98,9 +108,16 @@ cmd_rotate() {
     echo "旧 Key 已失效。已连接的设备不受影响，要断开请用「断开设备」。"
 }
 
+pid_alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
+
 cancel_autolock() {
     rm -f "$BASE/pairing.autolock"
-    [ -n "${STSYNC_AUTOLOCK:-}" ] && return 0
+    [ -n "${STSYNC_AUTOLOCK:-}" ] && { rm -f "$BASE/pairing.autolock.pid"; return 0; }
+    if in_container; then
+        pid_alive "$BASE/pairing.autolock.pid" && kill "$(cat "$BASE/pairing.autolock.pid")" 2>/dev/null || true
+        rm -f "$BASE/pairing.autolock.pid"
+        return 0
+    fi
     systemctl stop "$AUTOLOCK_UNIT.timer" "$AUTOLOCK_UNIT.service" >/dev/null 2>&1 || true
     systemctl reset-failed "$AUTOLOCK_UNIT.timer" "$AUTOLOCK_UNIT.service" >/dev/null 2>&1 || true
 }
@@ -119,10 +136,15 @@ cmd_unlock() {
     cancel_autolock
     rm -f "$LOCKFILE"
     ensure_key
-    if [ -n "$minutes" ]; then
+    if [ -n "$minutes" ] && in_container; then
+        nohup sh -c "sleep $((minutes * 60)); STSYNC_AUTOLOCK=1 /usr/local/sbin/stsync lock" >/dev/null 2>&1 &
+        echo $! > "$BASE/pairing.autolock.pid"
+    elif [ -n "$minutes" ]; then
         systemd-run --quiet --unit="$AUTOLOCK_UNIT" --on-active="${minutes}m" \
             --setenv=STSYNC_AUTOLOCK=1 \
             --description="stsync: auto-lock pairing" /usr/local/sbin/stsync lock
+    fi
+    if [ -n "$minutes" ]; then
         date -d "+$minutes min" '+%m-%d %H:%M' > "$BASE/pairing.autolock"
         echo "已开启新设备接入，$minutes 分钟后（$(cat "$BASE/pairing.autolock")）自动关闭。"
     else
@@ -133,7 +155,7 @@ cmd_unlock() {
 pairing_state() {
     if is_locked; then
         echo "已关闭"
-    elif systemctl is-active -q "$AUTOLOCK_UNIT.timer" 2>/dev/null; then
+    elif pid_alive "$BASE/pairing.autolock.pid" || systemctl is-active -q "$AUTOLOCK_UNIT.timer" 2>/dev/null; then
         echo "开启（$(cat "$BASE/pairing.autolock" 2>/dev/null || echo 稍后) 自动关闭）"
     else
         echo "开启（建议设备连好后关闭）"
@@ -166,6 +188,10 @@ write_ratelimit() {
 
 apply_firewall() {
     new=$1 old=${2:-}
+    if in_container; then
+        echo "这是 Docker 部署：端口由 docker 的 -p 映射决定，防火墙请在宿主机上放行对应端口。"
+        return 0
+    fi
     ufw_active || { echo "未检测到启用中的 ufw，跳过防火墙配置。"; return 0; }
     RULES_CHANGED=0
     cp -p /etc/ufw/before.rules /etc/ufw/before.rules.stsync.bak
@@ -195,8 +221,13 @@ apply_firewall() {
 }
 
 cmd_status() {
-    state=$(systemctl is-active "$SERVICE" 2>/dev/null || true)
-    tt_state=$(systemctl is-active "$TT_SERVICE" 2>/dev/null || true)
+    if in_container; then
+        pid_alive "$RUN_DIR/engine.pid" && state=active || state=inactive
+        pid_alive "$RUN_DIR/tauritavern.pid" && tt_state=active || tt_state=未启用
+    else
+        state=$(systemctl is-active "$SERVICE" 2>/dev/null || true)
+        tt_state=$(systemctl is-active "$TT_SERVICE" 2>/dev/null || true)
+    fi
     devices=$(engine devices --json 2>/dev/null | grep -c '"kind"' || true)
     if [ "$WORKSPACE" = "$BASE/workspace" ]; then
         size=$(du -sh "$WORKSPACE" 2>/dev/null | cut -f1)
@@ -224,6 +255,11 @@ cmd_revoke() {
 }
 
 restart_service() {
+    if in_container; then
+        pid_alive "$RUN_DIR/engine.pid" && kill "$(cat "$RUN_DIR/engine.pid")"
+        echo "已通知容器重启；容器需要以 --restart unless-stopped（或 compose 的 restart: unless-stopped）运行才会自动拉起。"
+        return 0
+    fi
     systemctl restart "$TT_SERVICE" 2>/dev/null || true
     systemctl restart "$SERVICE"
     sleep 1
@@ -237,6 +273,11 @@ restart_service() {
 }
 
 cmd_port() {
+    if in_container; then
+        echo "这是 Docker 部署：容器内端口固定为 8443。修改对外端口请改 docker 的 -p 映射（如 -p 9443:8443）"
+        echo "并把环境变量 STSYNC_PORT 设为新端口，然后重建容器。API Key 和数据不受影响。"
+        return 0
+    fi
     new=${1:-}
     old=$(listen_port)
     valid_port "$new" || { echo "端口无效：$new（应为 1-65535）" >&2; return 1; }
@@ -261,7 +302,11 @@ cmd_host() {
     case "$new" in
         ''|*[!A-Za-z0-9.:-]*) echo "地址无效：$new（填 IP 或域名，不带 https:// 和端口）" >&2; return 1 ;;
     esac
-    set_config url "https://$new:$(listen_port)"
+    if in_container; then
+        set_config url "https://$new:$(server_url | sed 's#.*:\([0-9]*\)$#\1#')"
+        echo "已更新。如果容器设置了 STSYNC_HOST 环境变量，下次重建容器时会以环境变量为准，请一并修改。"
+    fi
+    in_container || set_config url "https://$new:$(listen_port)"
     restart_service
     echo
     cmd_key
@@ -289,6 +334,7 @@ cmd_trash() {
 }
 
 cmd_logs() {
+    in_container && { echo "这是 Docker 部署：请在宿主机上运行 docker logs <容器名>"; return 0; }
     journalctl -u "$SERVICE" -u "$TT_SERVICE" --no-pager -n "${1:-50}"
 }
 
@@ -355,7 +401,7 @@ panel() {
             8) restart_service || true; pause ;;
             9) cmd_logs 50 || true; pause ;;
             t|T) cmd_trash || true; pause ;;
-            u|U) exec sh /opt/stsync/uninstall.sh ;;
+            u|U) if in_container; then container_uninstall; pause; else exec sh /opt/stsync/uninstall.sh; fi ;;
             0|q|Q) exit 0 ;;
             *) ;;
         esac

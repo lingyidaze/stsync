@@ -1,0 +1,5 @@
+*
+!install.sh
+!engine
+!server/stsync
+!docker/entrypoint.sh

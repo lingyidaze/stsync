@@ -1,0 +1,12 @@
+services:
+  stsync:
+    image: ghcr.io/lingyidaze/stsync:latest
+    container_name: stsync
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      STSYNC_HOST: ""
+      STSYNC_PORT: "8443"
+    volumes:
+      - ./data:/data
