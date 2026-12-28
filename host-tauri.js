@@ -118,7 +118,10 @@ export const host = {
     async pair(serverUrl, apiKey) {
         const before = await this.listServers();
         const baseUrl = normalizeServerUrl(serverUrl);
-        const paired = await invoke('tt_sync_pair', { pairUri: buildPairUri(baseUrl, apiKey) });
+        const paired = await invoke('tt_sync_pair', {
+            pairUri: buildPairUri(baseUrl, apiKey),
+            locale: globalThis.navigator?.language || 'zh-CN',
+        });
         const id = String(paired?.server_device_id || '');
         for (const old of before) {
             if (old.id !== id && old.url === baseUrl) {
